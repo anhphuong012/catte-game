@@ -147,11 +147,15 @@ function normalizeState(raw) {
     const rawHand = Array.isArray(p.hand)
       ? p.hand
       : (p.hand && typeof p.hand === "object" ? Object.values(p.hand) : []);
+    const rawHistory = Array.isArray(p.history)
+      ? p.history
+      : (p.history && typeof p.history === "object" ? Object.values(p.history) : []);
     return {
       ...p,
       uid,
       name: p.name || "Người Chơi",
       hand: rawHand.filter(Boolean),
+      history: rawHistory.filter(Boolean),
       score: Number(p.score || 0),
       tung: Number(p.tung || 0),
       isDead: Boolean(p.isDead)
@@ -215,6 +219,7 @@ async function handleLobbySubmit() {
         isHost: true,
         score: 0,
         hand: [],
+        history: [],
         tung: 0,
         isDead: false
       };
@@ -261,6 +266,7 @@ async function handleLobbySubmit() {
         isHost: existing.hostUid === myUid,
         score: 0,
         hand: [],
+        history: [],
         tung: 0,
         isDead: false
       };
@@ -345,6 +351,7 @@ async function startHand() {
   roomState.players.forEach((p, idx) => {
     const hand = deck.slice(idx * 6, (idx + 1) * 6).sort((a, b) => a.val - b.val);
     updates[`players/${p.uid}/hand`] = hand;
+    updates[`players/${p.uid}/history`] = [];
     updates[`players/${p.uid}/tung`] = 0;
     updates[`players/${p.uid}/isDead`] = false;
 
@@ -442,11 +449,21 @@ async function act(type) {
   const playedTurnIdx = roomState.turnIdx;
   selectedIndex = null;
 
+  const moveKind = roomState.round === 5 ? "CHUNG" : type;
+  const nextHistory = [
+    ...(curPlayer.history || []),
+    {
+      round: roomState.round,
+      kind: moveKind,
+      cardId: card.id || (card.label + card.suit)
+    }
+  ];
+
   const nextPlays = [...roomState.tablePlays, {
     uid: curPlayer.uid,
     playerIdx: playedTurnIdx,
     playerName: curPlayer.name,
-    kind: roomState.round === 5 ? "CHUNG" : type,
+    kind: moveKind,
     card
   }];
 
@@ -471,6 +488,7 @@ async function act(type) {
   const pos = alive.indexOf(playedTurnIdx);
   const updates = {
     [`players/${myUid}/hand`]: nextHand,
+    [`players/${myUid}/history`]: nextHistory,
     tablePlays: nextPlays,
     leadSuit: nextLeadSuit,
     highestCard: nextHighestCard,
@@ -606,6 +624,7 @@ async function restartFromZero() {
     updates[`players/${p.uid}/tung`] = 0;
     updates[`players/${p.uid}/isDead`] = false;
     updates[`players/${p.uid}/hand`] = [];
+    updates[`players/${p.uid}/history`] = [];
   });
   await roomRef.update(updates);
 }
@@ -628,6 +647,21 @@ function renderCardHTML(card) {
     <div class="c-corner">${label}<br>${suit}</div>
     <div class="c-suit">${suit}</div>
     <div class="c-corner bot">${label}<br>${suit}</div>
+  `;
+}
+
+function renderPlayerHistoryHTML(history) {
+  if (!Array.isArray(history) || !history.length) return "";
+  return `
+    <div class="p-actions-log">
+      ${history.map(h => {
+        const cls = h.kind === "FOLD" ? "fold" : (h.kind === "CHUNG" ? "chung" : "play");
+        const label = h.kind === "FOLD"
+          ? `V${h.round}: Úp`
+          : (h.kind === "CHUNG" ? `V${h.round}: Chưng` : `V${h.round}: Đánh ${h.cardId || ""}`);
+        return `<span class="act-pill ${cls}">${label}</span>`;
+      }).join("")}
+    </div>
   `;
 }
 
@@ -658,6 +692,7 @@ function render() {
       <div class="p-box ${active ? "active-turn" : ""} ${p.isDead ? "is-dead" : ""}">
         <div class="p-name">${p.uid === st.hostUid ? "👑 " : ""}${p.name}${isMeTag}</div>
         <div class="p-sub">${p.score}đ • ${p.hand.length} lá • Tùng: ${p.tung}${p.isDead ? " • ❌" : ""}</div>
+        ${renderPlayerHistoryHTML(p.history)}
       </div>
     `;
   }).join("");
