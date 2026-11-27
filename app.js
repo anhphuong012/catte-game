@@ -39,6 +39,7 @@ let myUid = "u_" + Math.random().toString(36).slice(2, 9);
 let roomRef = null;
 let roomState = null;
 let selectedIndex = null;
+let isSubmittingAct = false;
 
 // --- CHUYỂN TAB TẠO PHÒNG / VÀO PHÒNG ---
 const tabCreate = document.getElementById("tab-create");
@@ -118,14 +119,16 @@ function getInstantWin(hand) {
   return null;
 }
 
+function toArraySafe(val) {
+  if (Array.isArray(val)) return val.filter(Boolean);
+  if (val && typeof val === "object") return Object.values(val).filter(Boolean);
+  return [];
+}
+
 function normalizeState(raw) {
   if (!raw) return null;
   const playersObj = raw.players && typeof raw.players === "object" ? raw.players : {};
-  const rawOrder = Array.isArray(raw.playerOrder)
-    ? raw.playerOrder
-    : (raw.playerOrder && typeof raw.playerOrder === "object"
-      ? Object.values(raw.playerOrder)
-      : Object.keys(playersObj));
+  const rawOrder = toArraySafe(raw.playerOrder);
 
   const seen = new Set();
   const order = [];
@@ -144,27 +147,21 @@ function normalizeState(raw) {
 
   const players = order.map(uid => {
     const p = playersObj[uid] || {};
-    const rawHand = Array.isArray(p.hand)
-      ? p.hand
-      : (p.hand && typeof p.hand === "object" ? Object.values(p.hand) : []);
-    const rawHistory = Array.isArray(p.history)
-      ? p.history
-      : (p.history && typeof p.history === "object" ? Object.values(p.history) : []);
+    const history = toArraySafe(p.history);
+    const foldCount = history.filter(h => h.kind === "FOLD").length;
     return {
       ...p,
       uid,
       name: p.name || "Người Chơi",
-      hand: rawHand.filter(Boolean),
-      history: rawHistory.filter(Boolean),
+      hand: toArraySafe(p.hand),
+      history,
+      tungCards: toArraySafe(p.tungCards),
+      foldCount,
       score: Number(p.score || 0),
       tung: Number(p.tung || 0),
       isDead: Boolean(p.isDead)
     };
   });
-
-  const rawPlays = Array.isArray(raw.tablePlays)
-    ? raw.tablePlays
-    : (raw.tablePlays && typeof raw.tablePlays === "object" ? Object.values(raw.tablePlays) : []);
 
   return {
     ...raw,
@@ -177,7 +174,7 @@ function normalizeState(raw) {
     turnIdx: players.length ? Math.max(0, Math.min(Number(raw.turnIdx || 0), players.length - 1)) : 0,
     highestIdx: raw.highestIdx === null || raw.highestIdx === undefined ? null : Number(raw.highestIdx),
     chungIdx: raw.chungIdx === null || raw.chungIdx === undefined ? null : Number(raw.chungIdx),
-    tablePlays: rawPlays.filter(Boolean)
+    tablePlays: toArraySafe(raw.tablePlays)
   };
 }
 
@@ -220,6 +217,7 @@ async function handleLobbySubmit() {
         score: 0,
         hand: [],
         history: [],
+        tungCards: [],
         tung: 0,
         isDead: false
       };
@@ -267,6 +265,7 @@ async function handleLobbySubmit() {
         score: 0,
         hand: [],
         history: [],
+        tungCards: [],
         tung: 0,
         isDead: false
       };
@@ -275,12 +274,9 @@ async function handleLobbySubmit() {
       await meRef.set(memberData);
       await meRef.onDisconnect().remove();
 
-      const rawOrder = Array.isArray(existing.playerOrder)
-        ? existing.playerOrder
-        : (existing.playerOrder && typeof existing.playerOrder === "object"
-          ? Object.values(existing.playerOrder)
-          : Object.keys(curPlayers));
-      const nextOrder = [...rawOrder];
+      const rawOrder = toArraySafe(existing.playerOrder);
+      const baseOrder = rawOrder.length ? rawOrder : Object.keys(curPlayers);
+      const nextOrder = [...baseOrder];
       if (!nextOrder.includes(myUid)) nextOrder.push(myUid);
 
       await roomRef.update({
@@ -352,6 +348,7 @@ async function startHand() {
     const hand = deck.slice(idx * 6, (idx + 1) * 6).sort((a, b) => a.val - b.val);
     updates[`players/${p.uid}/hand`] = hand;
     updates[`players/${p.uid}/history`] = [];
+    updates[`players/${p.uid}/tungCards`] = [];
     updates[`players/${p.uid}/tung`] = 0;
     updates[`players/${p.uid}/isDead`] = false;
 
@@ -411,7 +408,7 @@ function getAliveIndices(st) {
 }
 
 async function act(type) {
-  if (!roomRef || !roomState || roomState.phase !== "PLAYING" || selectedIndex === null) return;
+  if (isSubmittingAct || !roomRef || !roomState || roomState.phase !== "PLAYING" || selectedIndex === null) return;
 
   const curPlayer = roomState.players[roomState.turnIdx];
   if (!curPlayer || curPlayer.uid !== myUid || !curPlayer.hand.length) return;
@@ -445,17 +442,19 @@ async function act(type) {
     }
   }
 
+  isSubmittingAct = true;
   const nextHand = curPlayer.hand.filter((_, i) => i !== selectedIndex);
   const playedTurnIdx = roomState.turnIdx;
   selectedIndex = null;
 
   const moveKind = roomState.round === 5 ? "CHUNG" : type;
+  const cardCode = card.id || (card.label + card.suit);
   const nextHistory = [
     ...(curPlayer.history || []),
     {
       round: roomState.round,
       kind: moveKind,
-      cardId: card.id || (card.label + card.suit)
+      cardId: cardCode
     }
   ];
 
@@ -508,19 +507,35 @@ async function act(type) {
     if (roomState.round < 4) {
       const winIdx = nextHighestIdx !== null ? nextHighestIdx : playedTurnIdx;
       const winP = roomState.players[winIdx] || curPlayer;
+      const winCardObj = nextHighestCard || card;
+      const winCardCode = winCardObj.id || (winCardObj.label + winCardObj.suit);
+      const nextTungCards = [
+        ...(winP.tungCards || []),
+        { round: roomState.round, cardId: winCardCode }
+      ];
+
       updates[`players/${winP.uid}/tung`] = (winP.tung || 0) + 1;
+      updates[`players/${winP.uid}/tungCards`] = nextTungCards;
       updates["round"] = roomState.round + 1;
       updates["turnIdx"] = winIdx;
       updates["leadSuit"] = null;
       updates["highestCard"] = null;
       updates["highestIdx"] = null;
       updates["tablePlays"] = [];
-      updates["banner"] = `${winP.name} ăn Tùng! Mở Vòng ${roomState.round + 1}`;
+      updates["banner"] = `${winP.name} ăn Tùng bằng cây ${winCardCode}! Mở Vòng ${roomState.round + 1}`;
     } else if (roomState.round === 4) {
       const winIdx = nextHighestIdx !== null ? nextHighestIdx : playedTurnIdx;
       const winP = roomState.players[winIdx] || curPlayer;
+      const winCardObj = nextHighestCard || card;
+      const winCardCode = winCardObj.id || (winCardObj.label + winCardObj.suit);
       const nextTung = (winP.tung || 0) + 1;
+      const nextTungCards = [
+        ...(winP.tungCards || []),
+        { round: 4, cardId: winCardCode }
+      ];
+
       updates[`players/${winP.uid}/tung`] = nextTung;
+      updates[`players/${winP.uid}/tungCards`] = nextTungCards;
 
       const survivors = [];
       roomState.players.forEach((pl, idx) => {
@@ -582,6 +597,8 @@ async function act(type) {
   } catch (err) {
     console.error("Lỗi khi cập nhật lượt đánh:", err);
     alert("Không thể đồng bộ lượt đánh lên Firebase. Kiểm tra lại mạng hoặc Rules.");
+  } finally {
+    isSubmittingAct = false;
   }
 }
 
@@ -625,6 +642,7 @@ async function restartFromZero() {
     updates[`players/${p.uid}/isDead`] = false;
     updates[`players/${p.uid}/hand`] = [];
     updates[`players/${p.uid}/history`] = [];
+    updates[`players/${p.uid}/tungCards`] = [];
   });
   await roomRef.update(updates);
 }
@@ -650,19 +668,21 @@ function renderCardHTML(card) {
   `;
 }
 
-function renderPlayerHistoryHTML(history) {
-  if (!Array.isArray(history) || !history.length) return "";
-  return `
-    <div class="p-actions-log">
-      ${history.map(h => {
-        const cls = h.kind === "FOLD" ? "fold" : (h.kind === "CHUNG" ? "chung" : "play");
-        const label = h.kind === "FOLD"
-          ? `V${h.round}: Úp`
-          : (h.kind === "CHUNG" ? `V${h.round}: Chưng` : `V${h.round}: Đánh ${h.cardId || ""}`);
-        return `<span class="act-pill ${cls}">${label}</span>`;
-      }).join("")}
-    </div>
-  `;
+function renderPlayerBadgesHTML(p) {
+  const tungCards = Array.isArray(p.tungCards) ? p.tungCards : [];
+  const foldCount = Number(p.foldCount || 0);
+
+  const tungHTML = tungCards.length
+    ? `<div class="p-tung-list">${tungCards.map(t =>
+        `<span class="tung-chip">Tùng V${t.round}: ${t.cardId}</span>`
+      ).join("")}</div>`
+    : "";
+
+  const foldHTML = foldCount > 0
+    ? `<div class="p-tung-list"><span class="fold-chip">Đã úp: ${foldCount} lá</span></div>`
+    : "";
+
+  return tungHTML + foldHTML;
 }
 
 function render() {
@@ -691,8 +711,8 @@ function render() {
     return `
       <div class="p-box ${active ? "active-turn" : ""} ${p.isDead ? "is-dead" : ""}">
         <div class="p-name">${p.uid === st.hostUid ? "👑 " : ""}${p.name}${isMeTag}</div>
-        <div class="p-sub">${p.score}đ • ${p.hand.length} lá • Tùng: ${p.tung}${p.isDead ? " • ❌" : ""}</div>
-        ${renderPlayerHistoryHTML(p.history)}
+        <div class="p-sub">${p.score}đ • ${p.hand.length} lá • Tùng: ${p.tung} • Úp: ${p.foldCount || 0}${p.isDead ? " • ❌" : ""}</div>
+        ${renderPlayerBadgesHTML(p)}
       </div>
     `;
   }).join("");
@@ -719,7 +739,7 @@ function render() {
     st.phase === "PLAYING"
       ? (isMyTurn ? `Lượt của bạn (${me.name})` : `Đang chờ: ${curTurnPlayer ? curTurnPlayer.name : "..."}`)
       : `${me.name}`;
-  document.getElementById("ui-player-meta").textContent = `Điểm: ${me.score}/${st.targetScore} • Tùng: ${me.tung}`;
+  document.getElementById("ui-player-meta").textContent = `Điểm: ${me.score}/${st.targetScore} • Tùng: ${me.tung} • Úp: ${me.foldCount || 0}`;
   document.getElementById("ui-dead-label").textContent = me.isDead ? "Đã bị chết tùng" : "";
 
   const handEl = document.getElementById("ui-hand-cards");
@@ -742,8 +762,8 @@ function render() {
   const btnPlay = document.getElementById("btn-play-card");
   const btnFold = document.getElementById("btn-fold-card");
 
-  btnPlay.disabled = !(isMyTurn && hasSel);
-  btnFold.disabled = !(isMyTurn && hasSel && !isLead && st.round !== 5);
+  btnPlay.disabled = !(isMyTurn && hasSel && !isSubmittingAct);
+  btnFold.disabled = !(isMyTurn && hasSel && !isLead && st.round !== 5 && !isSubmittingAct);
   btnPlay.textContent = st.round === 5 ? "Chưng Bài" : "Đánh Bài";
 
   const ranked = getRanked();
