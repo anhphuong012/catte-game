@@ -527,3 +527,37 @@ body {
     display: none;
   }
 }
+
+
+.p-actions-log {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.act-pill {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 6px;
+  line-height: 1.2;
+}
+
+.act-pill.play {
+  background: rgba(46, 196, 182, 0.22);
+  color: #72efdd;
+  border: 1px solid rgba(46, 196, 182, 0.5);
+}
+
+.act-pill.fold {
+  background: rgba(255, 159, 28, 0.22);
+  color: #ffbf69;
+  border: 1px solid rgba(255, 159, 28, 0.5);
+}
+
+.act-pill.chung {
+  background: rgba(255, 202, 58, 0.22);
+  color: #ffca3a;
+  border: 1px solid rgba(255, 202, 58, 0.5);
+}
