@@ -561,3 +561,29 @@ body {
   color: #ffca3a;
   border: 1px solid rgba(255, 202, 58, 0.5);
 }
+.p-tung-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.tung-chip {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(255, 202, 58, 0.22);
+  color: #ffca3a;
+  border: 1px solid rgba(255, 202, 58, 0.55);
+}
+
+.fold-chip {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(255, 159, 28, 0.22);
+  color: #ffbf69;
+  border: 1px solid rgba(255, 159, 28, 0.55);
+}
