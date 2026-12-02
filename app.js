@@ -671,4 +671,158 @@ async function restartFromZero() {
 // =========================================================================
 function getRanked() {
   if (!roomState) return [];
-  return [...roomState.
+  return [...roomState.players].sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return b.tung - a.tung;
+  });
+}
+
+function renderCardHTML(card) {
+  const label = card.label || "";
+  const suit = card.suit || "";
+  return `
+    <div class="c-corner">${label}<br>${suit}</div>
+    <div class="c-suit">${suit}</div>
+    <div class="c-corner bot">${label}<br>${suit}</div>
+  `;
+}
+
+function renderPlayerBadgesHTML(p) {
+  const tungCards = Array.isArray(p.tungCards) ? p.tungCards : [];
+  const chungItems = Array.isArray(p.history)
+    ? p.history.filter(h => h && h.kind === "CHUNG")
+    : [];
+  const foldCount = Number(p.foldCount || 0);
+
+  const tungHTML = tungCards.length
+    ? `<div class="p-tung-list">${tungCards.map(t =>
+        `<span class="tung-chip">Tùng V${t.round}: ${t.cardId}</span>`
+      ).join("")}</div>`
+    : "";
+
+  const chungHTML = chungItems.length
+    ? `<div class="p-tung-list">${chungItems.map(c =>
+        `<span class="tung-chip">Chưng V${c.round || 5}: ${c.cardId}</span>`
+      ).join("")}</div>`
+    : "";
+
+  const foldHTML = foldCount > 0
+    ? `<div class="p-tung-list"><span class="fold-chip">Đã úp: ${foldCount} lá</span></div>`
+    : "";
+
+  return tungHTML + chungHTML + foldHTML;
+}
+
+function render() {
+  if (!roomState) return;
+  const st = roomState;
+  const isHost = st.hostUid === myUid;
+  const me = st.players.find(p => p.uid === myUid) || st.players[0];
+  if (!me) return;
+
+  document.getElementById("ui-room-code").textContent = st.roomCode || "-";
+  document.getElementById("ui-seat-count").textContent = `${st.players.length}/${st.maxPlayers || 8}`;
+  document.getElementById("ui-hand-num").textContent = st.handNumber || 0;
+  document.getElementById("ui-round").textContent = st.round > 0 ? `${st.round}/6` : "Chờ chia bài";
+  document.getElementById("ui-target").textContent = st.targetScore;
+  document.getElementById("ui-rank-goal").textContent = `${st.targetScore}đ`;
+  document.getElementById("ui-banner").textContent = st.banner || "";
+
+  const startBtn = document.getElementById("btn-start-hand");
+  const canStart = isHost && (st.phase === "WAITING" || st.phase === "HAND_DONE");
+  startBtn.classList.toggle("hidden", !canStart);
+  startBtn.textContent = st.phase === "HAND_DONE" ? "Chia Ván Tiếp Theo" : "Bắt Đầu Chia Bài";
+
+  document.getElementById("ui-players-bar").innerHTML = st.players.map((p, idx) => {
+    const active = st.phase === "PLAYING" && idx === st.turnIdx;
+    const isMeTag = p.uid === myUid ? " (Bạn)" : "";
+    return `
+      <div class="p-box ${active ? "active-turn" : ""} ${p.isDead ? "is-dead" : ""}">
+        <div class="p-name">${p.uid === st.hostUid ? "👑 " : ""}${p.name}${isMeTag}</div>
+        <div class="p-sub">${p.score}đ • ${p.hand.length} lá • Tùng: ${p.tung} • Úp: ${p.foldCount || 0}${p.isDead ? " • ❌" : ""}</div>
+        ${renderPlayerBadgesHTML(p)}
+      </div>
+    `;
+  }).join("");
+
+  document.getElementById("ui-center-cards").innerHTML = st.tablePlays.map(item => {
+    // Chỉ úp khi là lá Úp (FOLD); lá Chưng (CHUNG) mở ngửa để mọi người cùng thấy theo từng người
+    const faceDown = item.kind === "FOLD";
+    const isTop = item.kind === "PLAY" && Number(item.playerIdx) === Number(st.highestIdx);
+    const roundTag = item.round ? `V${item.round} • ` : "";
+    const tagText = item.kind === "FOLD" ? "Úp" : item.kind === "CHUNG" ? "Chưng" : "Đánh";
+    const hasCard = item && item.card;
+    return `
+      <div class="played-card-wrap">
+        <div class="card ${(faceDown || !hasCard) ? "facedown" : `${item.card.color || "black"} ${isTop ? "top-card" : ""}`}">
+          ${(faceDown || !hasCard) ? "" : renderCardHTML(item.card)}
+        </div>
+        <span>${item.playerName || "Người chơi"} (${roundTag}${tagText})</span>
+      </div>
+    `;
+  }).join("");
+
+  const curTurnPlayer = st.players[st.turnIdx];
+  const isMyTurn = st.phase === "PLAYING" && curTurnPlayer && curTurnPlayer.uid === myUid && me.hand.length > 0;
+
+  document.getElementById("ui-turn-label").textContent =
+    st.phase === "PLAYING"
+      ? (isMyTurn ? `Lượt của bạn (${me.name})` : `Đang chờ: ${curTurnPlayer ? curTurnPlayer.name : "..."}`)
+      : `${me.name}`;
+  document.getElementById("ui-player-meta").textContent = `Điểm: ${me.score}/${st.targetScore} • Tùng: ${me.tung} • Úp: ${me.foldCount || 0}`;
+  document.getElementById("ui-dead-label").textContent = me.isDead ? "Đã bị chết tùng" : "";
+
+  const handEl = document.getElementById("ui-hand-cards");
+  handEl.innerHTML = "";
+  me.hand.forEach((card) => {
+    if (!card) return;
+    const isSelected = selectedCardId === card.id;
+    const div = document.createElement("div");
+    div.className = `card ${card.color || "black"} ${isSelected ? "selected" : ""}`;
+    div.innerHTML = renderCardHTML(card);
+    div.addEventListener("click", () => {
+      if (!isMyTurn) return;
+      selectedCardId = isSelected ? null : card.id;
+      render();
+    });
+    handEl.appendChild(div);
+  });
+
+  const hasSel = Boolean(selectedCardId && me.hand.some(c => c && c.id === selectedCardId));
+  const isLead = !st.leadSuit;
+  const btnPlay = document.getElementById("btn-play-card");
+  const btnFold = document.getElementById("btn-fold-card");
+
+  btnPlay.disabled = !(isMyTurn && hasSel);
+  btnFold.disabled = !(isMyTurn && !isLead && st.round !== 5 && me.hand.length > 0);
+  btnPlay.textContent = st.round === 5 ? "Chưng Bài" : "Đánh Bài";
+
+  const ranked = getRanked();
+  document.getElementById("ui-rank-list").innerHTML = ranked.map((p, idx) => {
+    const icon = idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `#${idx + 1}`;
+    return `
+      <div class="rank-row r${idx + 1}">
+        <span>${icon} ${p.name}</span>
+        <span class="rank-pts">${p.score}đ</span>
+      </div>
+    `;
+  }).join("");
+
+  const modal = document.getElementById("win-modal");
+  if (st.phase === "CHAMPION" && ranked.length) {
+    const champ = ranked[0];
+    document.getElementById("ui-winner-title").textContent = `🏆 ${champ.name} VÔ ĐỊCH!`;
+    document.getElementById("ui-winner-sub").textContent =
+      `Đạt ${champ.score} / ${st.targetScore} điểm sau ${st.handNumber} ván.`;
+    document.getElementById("ui-final-rank").innerHTML = ranked.map((p, i) => `
+      <div class="rank-row r${i + 1}">
+        <span>#${i + 1} ${p.name}</span>
+        <span class="rank-pts">${p.score}đ</span>
+      </div>
+    `).join("");
+    document.getElementById("btn-restart-zero").classList.toggle("hidden", !isHost);
+    modal.classList.remove("hidden");
+  } else {
+    modal.classList.add("hidden");
+  }
+}
