@@ -38,7 +38,7 @@ let lobbyMode = "CREATE"; // "CREATE" | "JOIN"
 let myUid = "u_" + Math.random().toString(36).slice(2, 9);
 let roomRef = null;
 let roomState = null;
-let selectedCardId = null; // Lưu theo card.id để không lệch index khi danh sách bài đổi
+let selectedCardId = null;
 
 // --- CHUYỂN TAB TẠO PHÒNG / VÀO PHÒNG ---
 const tabCreate = document.getElementById("tab-create");
@@ -518,7 +518,6 @@ async function act(type) {
       return;
     }
 
-    // Kết thúc 1 vòng khi tất cả người chơi còn sống trong vòng đã đánh/úp
     if (roomState.round < 4) {
       const winIdx = nextHighestIdx !== null ? nextHighestIdx : playedTurnIdx;
       const winP = roomState.players[winIdx] || curPlayer;
