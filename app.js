@@ -408,12 +408,22 @@ async function startHand() {
   });
 }
 
-function getAliveIndices(st) {
-  const list = st.players
-    .map((p, idx) => ({ p, idx }))
-    .filter(({ p }) => st.round <= 4 || !p.isDead)
-    .map(({ idx }) => idx);
-  return list.length ? list : st.players.map((_, idx) => idx);
+// Trả về danh sách chỉ số người chơi còn tham gia vòng hiện tại
+function getActiveTurnIndices(st, nextHandMap = {}) {
+  const total = st.players.length;
+  if (!total) return [];
+  const indices = [];
+  for (let i = 0; i < total; i++) {
+    const p = st.players[i];
+    const handLen = Object.prototype.hasOwnProperty.call(nextHandMap, p.uid)
+      ? nextHandMap[p.uid].length
+      : (p.hand ? p.hand.length : 0);
+    // Người chơi vẫn còn bài trong ván luôn được tham gia đánh cho tới hết bài
+    if (handLen > 0) {
+      indices.push(i);
+    }
+  }
+  return indices.length ? indices : st.players.map((_, idx) => idx);
 }
 
 async function act(type) {
@@ -495,9 +505,17 @@ async function act(type) {
     }
   }
 
-  const alive = getAliveIndices(roomState);
-  const posInAlive = alive.indexOf(playedTurnIdx);
-  const hasMoreInRound = posInAlive !== -1 && posInAlive < alive.length - 1;
+  // Kiểm tra xem trong vòng hiện tại còn ai chưa đánh/úp ở vòng này không
+  const playedUidsThisRound = new Set(nextPlays.map(item => item.uid));
+  const remainingInRound = [];
+  for (let offset = 1; offset <= roomState.players.length; offset++) {
+    const candidateIdx = (playedTurnIdx + offset) % roomState.players.length;
+    const candidate = roomState.players[candidateIdx];
+    const candidateHandLen = candidate.uid === myUid ? nextHand.length : (candidate.hand ? candidate.hand.length : 0);
+    if (!playedUidsThisRound.has(candidate.uid) && candidateHandLen > 0) {
+      remainingInRound.push(candidateIdx);
+    }
+  }
 
   const updates = {
     [`players/${myUid}/hand`]: nextHand,
@@ -509,8 +527,8 @@ async function act(type) {
   };
 
   try {
-    if (hasMoreInRound) {
-      const nextTurnIdx = alive[posInAlive + 1];
+    if (remainingInRound.length > 0) {
+      const nextTurnIdx = remainingInRound[0];
       const nextP = roomState.players[nextTurnIdx] || curPlayer;
       updates["turnIdx"] = nextTurnIdx;
       updates["banner"] = `Ván ${roomState.handNumber} • Vòng ${roomState.round}: Lượt của ${nextP.name}`;
@@ -518,16 +536,17 @@ async function act(type) {
       return;
     }
 
+    // Đã hết người đánh trong vòng hiện tại -> chuyển vòng hoặc kết thúc ván
+    const winIdx = nextHighestIdx !== null ? nextHighestIdx : playedTurnIdx;
+    const winP = roomState.players[winIdx] || curPlayer;
+    const winCardObj = nextHighestCard || card;
+    const winCardCode = winCardObj.id || `${winCardObj.label}${winCardObj.suit}`;
+
     if (roomState.round < 4) {
-      const winIdx = nextHighestIdx !== null ? nextHighestIdx : playedTurnIdx;
-      const winP = roomState.players[winIdx] || curPlayer;
-      const winCardObj = nextHighestCard || card;
-      const winCardCode = winCardObj.id || `${winCardObj.label}${winCardObj.suit}`;
       const nextTungCards = [
         ...(winP.tungCards || []),
         { round: roomState.round, cardId: winCardCode }
       ];
-
       updates[`players/${winP.uid}/tung`] = (winP.tung || 0) + 1;
       updates[`players/${winP.uid}/tungCards`] = nextTungCards;
       updates["round"] = roomState.round + 1;
@@ -538,32 +557,19 @@ async function act(type) {
       updates["tablePlays"] = [];
       updates["banner"] = `${winP.name} ăn Tùng bằng cây ${winCardCode}! Lượt của ${winP.name} mở Vòng ${roomState.round + 1}`;
     } else if (roomState.round === 4) {
-      const winIdx = nextHighestIdx !== null ? nextHighestIdx : playedTurnIdx;
-      const winP = roomState.players[winIdx] || curPlayer;
-      const winCardObj = nextHighestCard || card;
-      const winCardCode = winCardObj.id || `${winCardObj.label}${winCardObj.suit}`;
       const nextTung = (winP.tung || 0) + 1;
       const nextTungCards = [
         ...(winP.tungCards || []),
         { round: 4, cardId: winCardCode }
       ];
-
       updates[`players/${winP.uid}/tung`] = nextTung;
       updates[`players/${winP.uid}/tungCards`] = nextTungCards;
 
-      const survivors = [];
+      // Chỉ đánh dấu chết tùng khi người chơi không có tùng nào sau 4 vòng
       roomState.players.forEach((pl, idx) => {
         const pTung = idx === winIdx ? nextTung : (pl.tung || 0);
-        const dead = pTung === 0;
-        updates[`players/${pl.uid}/isDead`] = dead;
-        if (!dead) survivors.push(idx);
+        updates[`players/${pl.uid}/isDead`] = pTung === 0;
       });
-
-      if (survivors.length === 1) {
-        applyHandWinner(updates, survivors[0], "Thắng Tùng");
-        await roomRef.update(updates);
-        return;
-      }
 
       updates["round"] = 5;
       updates["chungIdx"] = winIdx;
@@ -572,7 +578,7 @@ async function act(type) {
       updates["highestCard"] = null;
       updates["highestIdx"] = null;
       updates["tablePlays"] = [];
-      updates["banner"] = `Vòng 5 (Chưng Bài): ${winP.name} chưng trước!`;
+      updates["banner"] = `Vòng 5 (Chưng Bài): Lượt của ${winP.name} chưng bài!`;
     } else if (roomState.round === 5) {
       const chungIdx = roomState.chungIdx !== null ? roomState.chungIdx : playedTurnIdx;
       const chungLeader = roomState.players[chungIdx] || curPlayer;
@@ -745,7 +751,7 @@ function render() {
   }).join("");
 
   const curTurnPlayer = st.players[st.turnIdx];
-  const isMyTurn = st.phase === "PLAYING" && curTurnPlayer && curTurnPlayer.uid === myUid && !me.isDead;
+  const isMyTurn = st.phase === "PLAYING" && curTurnPlayer && curTurnPlayer.uid === myUid && me.hand.length > 0;
 
   document.getElementById("ui-turn-label").textContent =
     st.phase === "PLAYING"
