@@ -408,22 +408,20 @@ async function startHand() {
   });
 }
 
-// Trả về danh sách chỉ số người chơi còn tham gia vòng hiện tại
-function getActiveTurnIndices(st, nextHandMap = {}) {
+// Tìm người chơi kế tiếp còn bài chưa đánh/úp trong vòng hiện tại
+function findNextPlayerInRound(st, fromIdx, playedUidsSet, nextHandMap = {}) {
   const total = st.players.length;
-  if (!total) return [];
-  const indices = [];
-  for (let i = 0; i < total; i++) {
-    const p = st.players[i];
+  for (let offset = 1; offset <= total; offset++) {
+    const idx = (fromIdx + offset) % total;
+    const p = st.players[idx];
     const handLen = Object.prototype.hasOwnProperty.call(nextHandMap, p.uid)
       ? nextHandMap[p.uid].length
       : (p.hand ? p.hand.length : 0);
-    // Người chơi vẫn còn bài trong ván luôn được tham gia đánh cho tới hết bài
-    if (handLen > 0) {
-      indices.push(i);
+    if (!playedUidsSet.has(p.uid) && handLen > 0) {
+      return idx;
     }
   }
-  return indices.length ? indices : st.players.map((_, idx) => idx);
+  return -1;
 }
 
 async function act(type) {
@@ -505,17 +503,10 @@ async function act(type) {
     }
   }
 
-  // Kiểm tra xem trong vòng hiện tại còn ai chưa đánh/úp ở vòng này không
-  const playedUidsThisRound = new Set(nextPlays.map(item => item.uid));
-  const remainingInRound = [];
-  for (let offset = 1; offset <= roomState.players.length; offset++) {
-    const candidateIdx = (playedTurnIdx + offset) % roomState.players.length;
-    const candidate = roomState.players[candidateIdx];
-    const candidateHandLen = candidate.uid === myUid ? nextHand.length : (candidate.hand ? candidate.hand.length : 0);
-    if (!playedUidsThisRound.has(candidate.uid) && candidateHandLen > 0) {
-      remainingInRound.push(candidateIdx);
-    }
-  }
+  const playedUidsSet = new Set(nextPlays.map(item => item.uid));
+  const nextTurnIdx = findNextPlayerInRound(roomState, playedTurnIdx, playedUidsSet, {
+    [myUid]: nextHand
+  });
 
   const updates = {
     [`players/${myUid}/hand`]: nextHand,
@@ -527,8 +518,8 @@ async function act(type) {
   };
 
   try {
-    if (remainingInRound.length > 0) {
-      const nextTurnIdx = remainingInRound[0];
+    // Còn người chơi khác chưa đánh/úp trong vòng này -> chuyển lượt ngay cho người tiếp theo
+    if (nextTurnIdx !== -1) {
       const nextP = roomState.players[nextTurnIdx] || curPlayer;
       updates["turnIdx"] = nextTurnIdx;
       updates["banner"] = `Ván ${roomState.handNumber} • Vòng ${roomState.round}: Lượt của ${nextP.name}`;
@@ -536,7 +527,7 @@ async function act(type) {
       return;
     }
 
-    // Đã hết người đánh trong vòng hiện tại -> chuyển vòng hoặc kết thúc ván
+    // Tất cả người chơi trong vòng đã đánh/úp xong -> xử lý kết thúc vòng
     const winIdx = nextHighestIdx !== null ? nextHighestIdx : playedTurnIdx;
     const winP = roomState.players[winIdx] || curPlayer;
     const winCardObj = nextHighestCard || card;
@@ -565,7 +556,7 @@ async function act(type) {
       updates[`players/${winP.uid}/tung`] = nextTung;
       updates[`players/${winP.uid}/tungCards`] = nextTungCards;
 
-      // Chỉ đánh dấu chết tùng khi người chơi không có tùng nào sau 4 vòng
+      // Chỉ xét chết tùng sau khi xong đủ 4 vòng
       roomState.players.forEach((pl, idx) => {
         const pTung = idx === winIdx ? nextTung : (pl.tung || 0);
         updates[`players/${pl.uid}/isDead`] = pTung === 0;
