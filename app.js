@@ -335,4 +335,340 @@ async function leaveRoom() {
 // =========================================================================
 async function startHand() {
   if (!roomRef || !roomState) return;
-  const isHost = roomState.
+  const isHost = roomState.hostUid === myUid;
+  if (!isHost) {
+    alert("Chỉ Chủ phòng mới có quyền chia bài!");
+    return;
+  }
+  if (roomState.players.length < 2) {
+    alert("Cần ít nhất 2 người chơi trong phòng để chia bài!");
+    return;
+  }
+
+  const deck = makeDeck();
+  const nextHand = roomState.handNumber + 1;
+  const starterIdx = (nextHand - 1) % roomState.players.length;
+  const updates = {};
+
+  let instantWinnerIdx = null;
+  let instantReason = "";
+
+  roomState.players.forEach((p, idx) => {
+    const hand = deck.slice(idx * 6, (idx + 1) * 6).sort((a, b) => a.val - b.val);
+    updates[`players/${p.uid}/hand`] = hand;
+    updates[`players/${p.uid}/history`] = [];
+    updates[`players/${p.uid}/tungCards`] = [];
+    updates[`players/${p.uid}/tung`] = 0;
+    updates[`players/${p.uid}/isDead`] = false;
+
+    const winType = getInstantWin(hand);
+    if (winType && instantWinnerIdx === null) {
+      instantWinnerIdx = idx;
+      instantReason = winType;
+    }
+  });
+
+  selectedCardId = null;
+
+  if (instantWinnerIdx !== null) {
+    const winPlayer = roomState.players[instantWinnerIdx];
+    const newScore = winPlayer.score + 10;
+    updates[`players/${winPlayer.uid}/score`] = newScore;
+    updates["handNumber"] = nextHand;
+    updates["round"] = 1;
+    updates["tablePlays"] = [];
+    updates["leadSuit"] = null;
+    updates["highestCard"] = null;
+    updates["highestIdx"] = null;
+    updates["chungIdx"] = null;
+
+    if (newScore >= roomState.targetScore) {
+      updates["phase"] = "CHAMPION";
+      updates["banner"] = `🏆 ${winPlayer.name} thắng trắng & đạt ${newScore}/${roomState.targetScore} điểm — VÔ ĐỊCH!`;
+    } else {
+      updates["phase"] = "HAND_DONE";
+      updates["banner"] = `${winPlayer.name} thắng trắng (+10đ) — ${instantReason}!`;
+    }
+    await roomRef.update(updates);
+    return;
+  }
+
+  await roomRef.update({
+    ...updates,
+    handNumber: nextHand,
+    round: 1,
+    phase: "PLAYING",
+    turnIdx: starterIdx,
+    leadSuit: null,
+    highestCard: null,
+    highestIdx: null,
+    chungIdx: null,
+    tablePlays: [],
+    banner: `Ván ${nextHand} • Vòng 1: Lượt của ${roomState.players[starterIdx].name}`
+  });
+}
+
+function findNextPlayerInRound(st, fromIdx, playedUidsSet, nextHandMap = {}) {
+  const total = st.players.length;
+  for (let offset = 1; offset <= total; offset++) {
+    const idx = (fromIdx + offset) % total;
+    const p = st.players[idx];
+    const handLen = Object.prototype.hasOwnProperty.call(nextHandMap, p.uid)
+      ? nextHandMap[p.uid].length
+      : (p.hand ? p.hand.length : 0);
+    if (!playedUidsSet.has(p.uid) && handLen > 0) {
+      return idx;
+    }
+  }
+  return -1;
+}
+
+async function act(type) {
+  if (!roomRef || !roomState || roomState.phase !== "PLAYING") return;
+
+  const curPlayer = roomState.players[roomState.turnIdx];
+  if (!curPlayer || curPlayer.uid !== myUid || !curPlayer.hand.length) {
+    alert("Chưa tới lượt của bạn!");
+    return;
+  }
+
+  const isLead = !roomState.leadSuit || !roomState.highestCard;
+
+  if (type === "FOLD") {
+    if (isLead || roomState.round === 5) {
+      alert("Không thể úp bài khi đi tiên hoặc ở vòng Chưng (Vòng 5)!");
+      return;
+    }
+  }
+
+  let cardIdx = selectedCardId
+    ? curPlayer.hand.findIndex(c => c && c.id === selectedCardId)
+    : -1;
+
+  if (cardIdx === -1) {
+    if (type === "FOLD") {
+      cardIdx = 0;
+    } else {
+      alert("Vui lòng chọn 1 lá bài trên tay trước khi đánh!");
+      return;
+    }
+  }
+
+  const card = curPlayer.hand[cardIdx];
+  if (!card) return;
+
+  if (type === "PLAY") {
+    if (!isLead && roomState.round <= 4) {
+      if (card.suit !== roomState.leadSuit || Number(card.val) <= Number(roomState.highestCard.val)) {
+        alert(`Vòng 1–4: Phải đánh cùng chất (${roomState.leadSuit}) và lớn hơn ${roomState.highestCard.id}! Hoặc bấm Úp Bài để tự úp 1 lá trên tay.`);
+        return;
+      }
+    }
+    if (roomState.round === 6 && !isLead) {
+      if (card.suit !== roomState.leadSuit) {
+        alert(`Vòng 6: Phải đánh cùng chất (${roomState.leadSuit}) hoặc bấm Úp Bài!`);
+        return;
+      }
+    }
+  }
+
+  const nextHand = curPlayer.hand.filter((_, i) => i !== cardIdx);
+  const playedTurnIdx = roomState.turnIdx;
+  selectedCardId = null;
+
+  const moveKind = roomState.round === 5 ? "CHUNG" : type;
+  const cardCode = card.id || `${card.label}${card.suit}`;
+  const nextHistory = [
+    ...(curPlayer.history || []),
+    {
+      round: roomState.round,
+      kind: moveKind,
+      cardId: cardCode
+    }
+  ];
+
+  const nextPlays = [...roomState.tablePlays, {
+    uid: curPlayer.uid,
+    playerIdx: playedTurnIdx,
+    playerName: curPlayer.name,
+    round: roomState.round,
+    kind: moveKind,
+    card
+  }];
+
+  let nextLeadSuit = roomState.leadSuit;
+  let nextHighestCard = roomState.highestCard;
+  let nextHighestIdx = roomState.highestIdx;
+
+  if (type === "PLAY") {
+    if (isLead) {
+      nextLeadSuit = card.suit;
+      nextHighestCard = card;
+      nextHighestIdx = playedTurnIdx;
+    } else if (roomState.round <= 4 || roomState.round === 6) {
+      if (card.suit === nextLeadSuit && Number(card.val) > Number(nextHighestCard.val)) {
+        nextHighestCard = card;
+        nextHighestIdx = playedTurnIdx;
+      }
+    }
+  }
+
+  const playedUidsSet = new Set(nextPlays.map(item => item.uid));
+  const nextTurnIdx = findNextPlayerInRound(roomState, playedTurnIdx, playedUidsSet, {
+    [myUid]: nextHand
+  });
+
+  const updates = {
+    [`players/${myUid}/hand`]: nextHand,
+    [`players/${myUid}/history`]: nextHistory,
+    tablePlays: nextPlays,
+    leadSuit: nextLeadSuit,
+    highestCard: nextHighestCard,
+    highestIdx: nextHighestIdx
+  };
+
+  try {
+    if (nextTurnIdx !== -1) {
+      const nextP = roomState.players[nextTurnIdx] || curPlayer;
+      updates["turnIdx"] = nextTurnIdx;
+      updates["banner"] = roomState.round === 5
+        ? `Vòng 5 (Chưng Bài): ${curPlayer.name} chưng ${cardCode} • Lượt của ${nextP.name} chưng bài!`
+        : `Ván ${roomState.handNumber} • Vòng ${roomState.round}: Lượt của ${nextP.name}`;
+      await roomRef.update(updates);
+      return;
+    }
+
+    const winIdx = nextHighestIdx !== null ? nextHighestIdx : playedTurnIdx;
+    const winP = roomState.players[winIdx] || curPlayer;
+    const winCardObj = nextHighestCard || card;
+    const winCardCode = winCardObj.id || `${winCardObj.label}${winCardObj.suit}`;
+
+    if (roomState.round < 4) {
+      const nextTungCards = [
+        ...(winP.tungCards || []),
+        { round: roomState.round, cardId: winCardCode }
+      ];
+      updates[`players/${winP.uid}/tung`] = (winP.tung || 0) + 1;
+      updates[`players/${winP.uid}/tungCards`] = nextTungCards;
+      updates["round"] = roomState.round + 1;
+      updates["turnIdx"] = winIdx;
+      updates["leadSuit"] = null;
+      updates["highestCard"] = null;
+      updates["highestIdx"] = null;
+      updates["tablePlays"] = [];
+      updates["banner"] = `${winP.name} ăn Tùng bằng cây ${winCardCode}! Lượt của ${winP.name} mở Vòng ${roomState.round + 1}`;
+    } else if (roomState.round === 4) {
+      const nextTung = (winP.tung || 0) + 1;
+      const nextTungCards = [
+        ...(winP.tungCards || []),
+        { round: 4, cardId: winCardCode }
+      ];
+      updates[`players/${winP.uid}/tung`] = nextTung;
+      updates[`players/${winP.uid}/tungCards`] = nextTungCards;
+
+      roomState.players.forEach((pl, idx) => {
+        const pTung = idx === winIdx ? nextTung : (pl.tung || 0);
+        updates[`players/${pl.uid}/isDead`] = pTung === 0;
+      });
+
+      updates["round"] = 5;
+      updates["chungIdx"] = winIdx;
+      updates["turnIdx"] = winIdx;
+      updates["leadSuit"] = null;
+      updates["highestCard"] = null;
+      updates["highestIdx"] = null;
+      updates["tablePlays"] = [];
+      updates["banner"] = `Vòng 5 (Chưng Bài): ${winP.name} chưng ${cardCode} • Lượt tiếp theo!`;
+    } else if (roomState.round === 5) {
+      const chungIdx = roomState.chungIdx !== null ? roomState.chungIdx : playedTurnIdx;
+      const chungLeader = roomState.players[chungIdx] || curPlayer;
+      const chungPlay = nextPlays.find(
+        item => (chungLeader && item.uid === chungLeader.uid) || Number(item.playerIdx) === Number(chungIdx)
+      );
+      const chungCard = (chungPlay && chungPlay.card) || card || {
+        id: "A♠",
+        label: "A",
+        val: 14,
+        suit: "♠",
+        color: "black"
+      };
+
+      updates["round"] = 6;
+      updates["turnIdx"] = chungIdx;
+      updates["leadSuit"] = chungCard.suit;
+      updates["highestCard"] = chungCard;
+      updates["highestIdx"] = chungIdx;
+      updates["tablePlays"] = [{
+        uid: chungLeader.uid,
+        playerIdx: chungIdx,
+        playerName: chungLeader.name,
+        round: 6,
+        kind: "PLAY",
+        card: chungCard
+      }];
+      updates["banner"] = `Vòng 6 (Hạ Bài): ${chungLeader.name} lật ${chungCard.id || (chungCard.label + chungCard.suit)}!`;
+    } else if (roomState.round === 6) {
+      const finalIdx = nextHighestIdx !== null
+        ? nextHighestIdx
+        : (roomState.chungIdx !== null ? roomState.chungIdx : playedTurnIdx);
+      applyHandWinner(updates, finalIdx, "Thắng Vòng 6 Hạ Bài");
+    }
+
+    await roomRef.update(updates);
+  } catch (err) {
+    console.error("Lỗi khi cập nhật lượt đánh:", err);
+    alert("Không thể đồng bộ lượt đánh lên Firebase. Kiểm tra lại mạng hoặc Rules.");
+  }
+}
+
+function applyHandWinner(updates, winnerIdx, reason) {
+  const winner = roomState.players[winnerIdx] || roomState.players[0];
+  if (!winner) return;
+  const updatedScore = (winner.score || 0) + 10;
+  updates[`players/${winner.uid}/score`] = updatedScore;
+
+  const champ = [...roomState.players]
+    .map(p => p.uid === winner.uid ? { ...p, score: updatedScore } : p)
+    .sort((a, b) => b.score - a.score)
+    .find(p => p.score >= roomState.targetScore);
+
+  if (champ) {
+    updates["phase"] = "CHAMPION";
+    updates["banner"] = `🏆 ${champ.name} đạt ${champ.score}/${roomState.targetScore} điểm và VÔ ĐỊCH!`;
+  } else {
+    updates["phase"] = "HAND_DONE";
+    updates["banner"] = `${winner.name} thắng ván (+10đ) — ${reason}.`;
+  }
+}
+
+async function restartFromZero() {
+  if (!roomRef || !roomState || roomState.hostUid !== myUid) return;
+  document.getElementById("win-modal").classList.add("hidden");
+  const updates = {
+    handNumber: 0,
+    round: 0,
+    phase: "WAITING",
+    tablePlays: [],
+    leadSuit: null,
+    highestCard: null,
+    highestIdx: null,
+    chungIdx: null,
+    banner: "Đã đặt lại điểm về 0! Bấm Bắt Đầu Chia Bài để chơi ván mới."
+  };
+  roomState.players.forEach(p => {
+    updates[`players/${p.uid}/score`] = 0;
+    updates[`players/${p.uid}/tung`] = 0;
+    updates[`players/${p.uid}/isDead`] = false;
+    updates[`players/${p.uid}/hand`] = [];
+    updates[`players/${p.uid}/history`] = [];
+    updates[`players/${p.uid}/tungCards`] = [];
+  });
+  await roomRef.update(updates);
+}
+
+// =========================================================================
+// 5. HIỂN THỊ GIAO DIỆN & BẢNG XẾP HẠNG
+// =========================================================================
+function getRanked() {
+  if (!roomState) return [];
+  return [...roomState.
