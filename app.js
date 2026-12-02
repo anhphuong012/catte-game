@@ -408,6 +408,7 @@ async function startHand() {
   });
 }
 
+// Tìm người chơi kế tiếp còn bài chưa thao tác trong vòng hiện tại
 function findNextPlayerInRound(st, fromIdx, playedUidsSet, nextHandMap = {}) {
   const total = st.players.length;
   for (let offset = 1; offset <= total; offset++) {
@@ -416,7 +417,9 @@ function findNextPlayerInRound(st, fromIdx, playedUidsSet, nextHandMap = {}) {
     const handLen = Object.prototype.hasOwnProperty.call(nextHandMap, p.uid)
       ? nextHandMap[p.uid].length
       : (p.hand ? p.hand.length : 0);
-    if (!playedUidsSet.has(p.uid) && handLen > 0) {
+    // Từ vòng 5 trở đi nếu người chơi bị chết tùng (0 tùng sau vòng 4) thì bỏ qua lượt chưng/hạ
+    const eligibleInLateRound = st.round < 5 || !p.isDead;
+    if (!playedUidsSet.has(p.uid) && handLen > 0 && eligibleInLateRound) {
       return idx;
     }
   }
@@ -441,12 +444,13 @@ async function act(type) {
     }
   }
 
+  // Ở vòng 5 (Chưng Bài), cho phép bấm "Chưng Bài" dù chưa kịp chọn lá (tự lấy lá đầu tiên) hoặc dùng đúng lá đã chọn
   let cardIdx = selectedCardId
     ? curPlayer.hand.findIndex(c => c && c.id === selectedCardId)
     : -1;
 
   if (cardIdx === -1) {
-    if (type === "FOLD") {
+    if (type === "FOLD" || roomState.round === 5) {
       cardIdx = 0;
     } else {
       alert("Vui lòng chọn 1 lá bài trên tay trước khi đánh!");
@@ -457,7 +461,7 @@ async function act(type) {
   const card = curPlayer.hand[cardIdx];
   if (!card) return;
 
-  if (type === "PLAY") {
+  if (type === "PLAY" && roomState.round !== 5) {
     if (!isLead && roomState.round <= 4) {
       if (card.suit !== roomState.leadSuit || Number(card.val) <= Number(roomState.highestCard.val)) {
         alert(`Vòng 1–4: Phải đánh cùng chất (${roomState.leadSuit}) và lớn hơn ${roomState.highestCard.id}! Hoặc bấm Úp Bài để tự úp 1 lá trên tay.`);
@@ -500,7 +504,7 @@ async function act(type) {
   let nextHighestCard = roomState.highestCard;
   let nextHighestIdx = roomState.highestIdx;
 
-  if (type === "PLAY") {
+  if (type === "PLAY" && roomState.round !== 5) {
     if (isLead) {
       nextLeadSuit = card.suit;
       nextHighestCard = card;
@@ -528,16 +532,18 @@ async function act(type) {
   };
 
   try {
+    // Còn người chơi khác chưa thao tác trong vòng này -> chuyển lượt ngay và hiển thị rõ từng người
     if (nextTurnIdx !== -1) {
       const nextP = roomState.players[nextTurnIdx] || curPlayer;
       updates["turnIdx"] = nextTurnIdx;
       updates["banner"] = roomState.round === 5
-        ? `Vòng 5 (Chưng Bài): ${curPlayer.name} chưng ${cardCode} • Lượt của ${nextP.name} chưng bài!`
+        ? `Vòng 5 (Chưng Bài): ${curPlayer.name} đã chưng ${cardCode} • Tới lượt ${nextP.name} chưng bài!`
         : `Ván ${roomState.handNumber} • Vòng ${roomState.round}: Lượt của ${nextP.name}`;
       await roomRef.update(updates);
       return;
     }
 
+    // Đã hết người thao tác trong vòng hiện tại -> chuyển vòng hoặc kết thúc ván
     const winIdx = nextHighestIdx !== null ? nextHighestIdx : playedTurnIdx;
     const winP = roomState.players[winIdx] || curPlayer;
     const winCardObj = nextHighestCard || card;
@@ -566,26 +572,38 @@ async function act(type) {
       updates[`players/${winP.uid}/tung`] = nextTung;
       updates[`players/${winP.uid}/tungCards`] = nextTungCards;
 
+      let firstEligibleRound5Idx = null;
       roomState.players.forEach((pl, idx) => {
         const pTung = idx === winIdx ? nextTung : (pl.tung || 0);
-        updates[`players/${pl.uid}/isDead`] = pTung === 0;
+        const dead = pTung === 0;
+        updates[`players/${pl.uid}/isDead`] = dead;
+        if (!dead && pl.hand.length > 0 && firstEligibleRound5Idx === null) {
+          firstEligibleRound5Idx = idx;
+        }
       });
 
+      const startRound5Idx = firstEligibleRound5Idx !== null ? firstEligibleRound5Idx : winIdx;
+      const startRound5P = roomState.players[startRound5Idx] || winP;
+
       updates["round"] = 5;
-      updates["chungIdx"] = winIdx;
-      updates["turnIdx"] = winIdx;
+      updates["chungIdx"] = startRound5Idx;
+      updates["turnIdx"] = startRound5Idx;
       updates["leadSuit"] = null;
       updates["highestCard"] = null;
       updates["highestIdx"] = null;
       updates["tablePlays"] = [];
-      updates["banner"] = `Vòng 5 (Chưng Bài): ${winP.name} chưng ${cardCode} • Lượt tiếp theo!`;
+      updates["banner"] = `Vòng 5 (Chưng Bài): Lượt của ${startRound5P.name} chưng bài (mở ngửa theo từng người)!`;
     } else if (roomState.round === 5) {
-      const chungIdx = roomState.chungIdx !== null ? roomState.chungIdx : playedTurnIdx;
+      // Sau khi mọi người đều đã chưng bài ở Vòng 5: giữ nguyên các lá chưng mở ngửa trên bàn,
+      // đặt người chưng đầu làm người dẫn dắt Vòng 6 (Hạ Bài) để từng người tự đánh/úp lá cuối
+      const chungIdx = roomState.chungIdx !== null && roomState.chungIdx < roomState.players.length
+        ? roomState.chungIdx
+        : playedTurnIdx;
       const chungLeader = roomState.players[chungIdx] || curPlayer;
       const chungPlay = nextPlays.find(
         item => (chungLeader && item.uid === chungLeader.uid) || Number(item.playerIdx) === Number(chungIdx)
-      );
-      const chungCard = (chungPlay && chungPlay.card) || card || {
+      ) || nextPlays[0];
+      const leadChungCard = (chungPlay && chungPlay.card) || card || {
         id: "A♠",
         label: "A",
         val: 14,
@@ -593,20 +611,22 @@ async function act(type) {
         color: "black"
       };
 
+      const startRound6Idx = (!chungLeader.isDead && chungLeader.hand.length > 0)
+        ? chungIdx
+        : playedTurnIdx;
+      const startRound6P = roomState.players[startRound6Idx] || chungLeader;
+
       updates["round"] = 6;
-      updates["turnIdx"] = chungIdx;
-      updates["leadSuit"] = chungCard.suit;
-      updates["highestCard"] = chungCard;
-      updates["highestIdx"] = chungIdx;
-      updates["tablePlays"] = [{
-        uid: chungLeader.uid,
-        playerIdx: chungIdx,
-        playerName: chungLeader.name,
+      updates["turnIdx"] = startRound6Idx;
+      updates["leadSuit"] = leadChungCard.suit;
+      updates["highestCard"] = leadChungCard;
+      updates["highestIdx"] = startRound6Idx;
+      updates["tablePlays"] = nextPlays.map(item => ({
+        ...item,
         round: 6,
-        kind: "PLAY",
-        card: chungCard
-      }];
-      updates["banner"] = `Vòng 6 (Hạ Bài): ${chungLeader.name} lật ${chungCard.id || (chungCard.label + chungCard.suit)}!`;
+        kind: item.kind === "FOLD" ? "FOLD" : "PLAY"
+      }));
+      updates["banner"] = `Vòng 6 (Hạ Bài): ${chungLeader.name} chưng ${leadChungCard.id || (leadChungCard.label + leadChungCard.suit)} • Lượt của ${startRound6P.name} hạ bài!`;
     } else if (roomState.round === 6) {
       const finalIdx = nextHighestIdx !== null
         ? nextHighestIdx
@@ -793,36 +813,10 @@ function render() {
   const btnPlay = document.getElementById("btn-play-card");
   const btnFold = document.getElementById("btn-fold-card");
 
-  btnPlay.disabled = !(isMyTurn && hasSel);
+  // Ở Vòng 5 (Chưng Bài), tới lượt là bấm Chưng Bài được ngay (chọn lá thì chưng lá đó, không chọn thì tự chưng lá đầu)
+  btnPlay.disabled = !(isMyTurn && (hasSel || st.round === 5));
   btnFold.disabled = !(isMyTurn && !isLead && st.round !== 5 && me.hand.length > 0);
   btnPlay.textContent = st.round === 5 ? "Chưng Bài" : "Đánh Bài";
 
   const ranked = getRanked();
-  document.getElementById("ui-rank-list").innerHTML = ranked.map((p, idx) => {
-    const icon = idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `#${idx + 1}`;
-    return `
-      <div class="rank-row r${idx + 1}">
-        <span>${icon} ${p.name}</span>
-        <span class="rank-pts">${p.score}đ</span>
-      </div>
-    `;
-  }).join("");
-
-  const modal = document.getElementById("win-modal");
-  if (st.phase === "CHAMPION" && ranked.length) {
-    const champ = ranked[0];
-    document.getElementById("ui-winner-title").textContent = `🏆 ${champ.name} VÔ ĐỊCH!`;
-    document.getElementById("ui-winner-sub").textContent =
-      `Đạt ${champ.score} / ${st.targetScore} điểm sau ${st.handNumber} ván.`;
-    document.getElementById("ui-final-rank").innerHTML = ranked.map((p, i) => `
-      <div class="rank-row r${i + 1}">
-        <span>#${i + 1} ${p.name}</span>
-        <span class="rank-pts">${p.score}đ</span>
-      </div>
-    `).join("");
-    document.getElementById("btn-restart-zero").classList.toggle("hidden", !isHost);
-    modal.classList.remove("hidden");
-  } else {
-    modal.classList.add("hidden");
-  }
-}
+  document.getElementById
